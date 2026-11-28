@@ -55,7 +55,15 @@ Only describe the scene; do not translate the dialogue yet.
         except (KeyError, TypeError, ValueError):
             return str(data).strip()
 
-    def translate(self, text: str, context: str | None = None, image_path: str | Path | None = None, page_image: str | Path | None = None, scene_summary: str | None = None) -> str:
+    def translate(
+        self,
+        text: str,
+        context: str | None = None,
+        image_path: str | Path | None = None,
+        page_image: str | Path | None = None,
+        scene_summary: str | None = None,
+        allow_text_fallback: bool = True,
+    ) -> str:
         prompt = f"""
 You are a professional manga translator translating Japanese dialogue into {self.target_language}.
 
@@ -113,6 +121,8 @@ Context:
             try:
                 data = self._chat(self.model, payload)
             except requests.RequestException:
+                if not allow_text_fallback:
+                    raise
                 fallback_payload = {
                     "messages": [{
                         "role": "user",
@@ -136,7 +146,32 @@ Context:
         except (KeyError, TypeError, ValueError):
             return str(data).strip()
 
-    def translate_batch(self, contexts: List[dict[str, Any]]) -> List[dict[str, Any]]:
+    def translate_text_only(self, text: str) -> str:
+        prompt = f"""
+Translate the Japanese text below into {self.target_language}.
+Use only the supplied text. Do not use or infer visual, character, or story context.
+Preserve ambiguity when the Japanese does not specify information.
+Return only the translation, without explanations or quotation marks.
+
+Japanese text:
+{text}
+""".strip()
+        payload = {
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+        }
+        data = self._chat(self.model, payload)
+
+        try:
+            return data["message"]["content"].strip()
+        except (KeyError, TypeError, ValueError):
+            return str(data).strip()
+
+    def translate_batch(
+        self,
+        contexts: List[dict[str, Any]],
+        allow_text_fallback: bool = True,
+    ) -> List[dict[str, Any]]:
         translated = []
         page_summary_by_image: dict[str, str] = {}
 
@@ -163,6 +198,7 @@ Context:
                 image_path=image_path,
                 page_image=page_image,
                 scene_summary=scene_summary,
+                allow_text_fallback=allow_text_fallback,
             )
             translated.append(
                 {

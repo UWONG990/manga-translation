@@ -73,15 +73,38 @@ class BLEURTEvaluator:
         reference_data: entry from annotation.json with 'text' array
         hypothesis_data: output from translation pipeline
         """
-        ref_texts = [item.get("text_en", "") for item in reference_data.get("text", []) if item.get("text_en")]
-        hyp_texts = [item.get("translated_text", "") for item in hypothesis_data if item.get("translated_text")]
+        has_attached_references = any("reference_text" in item for item in hypothesis_data)
+        if has_attached_references:
+            if any(
+                not item.get("reference_text", "").strip()
+                or not item.get("translated_text", "").strip()
+                for item in hypothesis_data
+            ):
+                raise ValueError(
+                    "Each translation with attached references must have non-empty "
+                    "reference_text and translated_text."
+                )
+            ref_texts = [item["reference_text"].strip() for item in hypothesis_data]
+            hyp_texts = [item["translated_text"].strip() for item in hypothesis_data]
+        else:
+            ref_texts = [
+                item.get("text_en", "")
+                for item in reference_data.get("text", [])
+                if item.get("text_en")
+            ]
+            hyp_texts = [
+                item.get("translated_text", "")
+                for item in hypothesis_data
+                if item.get("translated_text")
+            ]
 
         if not ref_texts or not hyp_texts:
             return {"error": "No reference or hypothesis texts found"}
 
-        # Align by length; if mismatch, use min length
-        min_len = min(len(ref_texts), len(hyp_texts))
-        ref_texts = ref_texts[:min_len]
-        hyp_texts = hyp_texts[:min_len]
+        if len(ref_texts) != len(hyp_texts):
+            raise ValueError(
+                f"Reference and hypothesis counts differ: {len(ref_texts)} references, "
+                f"{len(hyp_texts)} hypotheses."
+            )
 
         return self.score_batch(hyp_texts, ref_texts)

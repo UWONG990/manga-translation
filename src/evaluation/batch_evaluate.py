@@ -19,6 +19,7 @@ from src.evaluation.evaluate_page import load_annotation_by_image
 def find_translation_file(translation_dir: Path, book_name: str, image_name: str) -> Path | None:
     page_stem = Path(image_name).stem
     candidates = (
+        translation_dir / f"{book_name}_{page_stem}" / "text_only_translation.json",
         translation_dir / f"{page_stem}_translation.json",
         translation_dir / f"{book_name}_{page_stem}" / "translation.json",
         translation_dir / "translation.json",

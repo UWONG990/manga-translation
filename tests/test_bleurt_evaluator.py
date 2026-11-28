@@ -49,6 +49,38 @@ class BLEURTEvaluatorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must not be empty"):
             evaluator.score_batch([], [])
 
+    def test_evaluate_page_uses_references_attached_to_candidates(self):
+        scorer = FakeBLEURTScorer()
+        evaluator = BLEURTEvaluator(scorer=scorer)
+
+        evaluator.evaluate_page(
+            {"text": [{"text_en": "Reference from annotation"}]},
+            [
+                {
+                    "source_text": "一",
+                    "translated_text": "Candidate one",
+                    "reference_text": "Reference one",
+                },
+                {
+                    "source_text": "二",
+                    "translated_text": "Candidate two",
+                    "reference_text": "Reference two",
+                },
+            ],
+        )
+
+        self.assertEqual(scorer.references, ["Reference one", "Reference two"])
+        self.assertEqual(scorer.candidates, ["Candidate one", "Candidate two"])
+
+    def test_evaluate_page_rejects_unpaired_attached_reference(self):
+        evaluator = BLEURTEvaluator(scorer=FakeBLEURTScorer())
+
+        with self.assertRaisesRegex(ValueError, "attached references"):
+            evaluator.evaluate_page(
+                {"text": []},
+                [{"translated_text": "Candidate", "reference_text": ""}],
+            )
+
 
 class TranslationFileLookupTests(unittest.TestCase):
     def test_finds_translation_in_ui_page_folder(self):
@@ -60,6 +92,18 @@ class TranslationFileLookupTests(unittest.TestCase):
             expected.write_text("[]", encoding="utf-8")
 
             result = find_translation_file(translation_dir, "balloon_dream", "017.jpg")
+
+            self.assertEqual(result, expected)
+
+    def test_finds_text_only_result_in_unique_run_folder(self):
+        with TemporaryDirectory() as temp_dir:
+            run_dir = Path(temp_dir)
+            page_dir = run_dir / "balloon_dream_017"
+            page_dir.mkdir()
+            expected = page_dir / "text_only_translation.json"
+            expected.write_text("[]", encoding="utf-8")
+
+            result = find_translation_file(run_dir, "balloon_dream", "017.jpg")
 
             self.assertEqual(result, expected)
 

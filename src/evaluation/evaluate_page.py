@@ -19,7 +19,7 @@ def load_annotation_by_image(annotation_path: str | Path, image_name: str) -> di
     for book in data:
         for page in book.get("pages", []):
             image_paths = page.get("image_paths", {})
-            if image_paths.get("ja") and image_name in image_paths.get("ja"):
+            if image_paths.get("ja") and Path(image_paths["ja"]).name == image_name:
                 return page
     return None
 
