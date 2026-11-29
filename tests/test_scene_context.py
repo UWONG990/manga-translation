@@ -17,6 +17,22 @@ from src.translation.translator import OllamaVisionTranslator
 
 
 class SceneContextTranslatorTest(unittest.TestCase):
+    def test_punctuation_only_dialogue_is_preserved_without_model_request(self):
+        translator = OllamaVisionTranslator(model="qwen2.5vl:7b")
+
+        def unexpected_chat(model, payload):
+            self.fail("Punctuation-only dialogue should not be sent to the model.")
+
+        translator._chat = unexpected_chat
+
+        for source in ("・・・・・・", "?", "!"):
+            self.assertEqual(
+                translator.translate(source, scene_summary="A family scene."),
+                source,
+            )
+        for source in ("……！？", "?!"):
+            self.assertEqual(translator.translate_text_only(source), source)
+
     def test_text_only_results_are_saved_before_context_failure(self):
         events = []
 

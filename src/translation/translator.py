@@ -1,10 +1,19 @@
 from __future__ import annotations
 
 import base64
+import unicodedata
 from pathlib import Path
 from typing import Any, List
 
 import requests
+
+
+def _is_punctuation_only(text: str) -> bool:
+    characters = [character for character in text if not character.isspace()]
+    return bool(characters) and all(
+        unicodedata.category(character).startswith("P")
+        for character in characters
+    )
 
 
 class OllamaVisionTranslator:
@@ -64,6 +73,9 @@ Only describe the scene; do not translate the dialogue yet.
         scene_summary: str | None = None,
         allow_text_fallback: bool = True,
     ) -> str:
+        if _is_punctuation_only(text):
+            return text
+
         prompt = f"""
 You are a professional manga translator translating Japanese dialogue into {self.target_language}.
 
@@ -147,6 +159,9 @@ Context:
             return str(data).strip()
 
     def translate_text_only(self, text: str) -> str:
+        if _is_punctuation_only(text):
+            return text
+
         prompt = f"""
 Translate the Japanese text below into {self.target_language}.
 Use only the supplied text. Do not use or infer visual, character, or story context.
