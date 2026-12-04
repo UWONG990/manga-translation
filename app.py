@@ -23,6 +23,10 @@ from src.typesetting.typesetter import (
     render_translated_page,
 )
 
+DEFAULT_DETECTOR_MODEL = "manga_panel_detector_fp32.pt"
+DEFAULT_TRANSLATOR_MODEL = "qwen2.5vl:7b"
+DEFAULT_OLLAMA_HOST = "http://localhost:11434"
+
 FONT_CHOICES = {
     "Automatic": None,
     "MS Gothic": "C:/Windows/Fonts/msgothic.ttc",
@@ -42,16 +46,16 @@ def translate_page(
     image_path,
     confidence,
     postprocess,
-    detector_model,
     translator_model,
-    ollama_host,
     font_choice,
     custom_font,
+    detector_model=DEFAULT_DETECTOR_MODEL,
+    ollama_host=DEFAULT_OLLAMA_HOST,
 ):
     if image_path is None:
         raise gr.Error("Upload a manga page first.")
 
-    detector_model = detector_model.strip() or str(REPO_ROOT / "manga_panel_detector_fp32.pt")
+    detector_model = (detector_model or "").strip() or str(REPO_ROOT / DEFAULT_DETECTOR_MODEL)
     detector_path = Path(detector_model)
     if not detector_path.is_absolute():
         detector_path = REPO_ROOT / detector_path
@@ -76,8 +80,8 @@ def translate_page(
             model_path=detector_path,
             conf=confidence,
             output_dir=temp_root,
-            translator_model=translator_model.strip() or "qwen2.5vl:7b",
-            ollama_host=ollama_host.strip() or "http://localhost:11434",
+            translator_model=(translator_model or "").strip() or DEFAULT_TRANSLATOR_MODEL,
+            ollama_host=(ollama_host or "").strip() or DEFAULT_OLLAMA_HOST,
         )
 
         translations = result["translation"]
@@ -147,14 +151,19 @@ def translate_page(
         raise gr.Error(f"Translation failed: {type(exc).__name__}: {exc}") from exc
 
 
-def retranslate_page_rows(table_rows, state, translator_model, ollama_host):
+def retranslate_page_rows(
+    table_rows,
+    state,
+    translator_model,
+    ollama_host=DEFAULT_OLLAMA_HOST,
+):
     if not state or not state.get("translation_data"):
         raise gr.Error("Translate a page before using Retranslate.")
 
     try:
         translator = OllamaVisionTranslator(
-            model=translator_model.strip() or "qwen2.5vl:7b",
-            host=ollama_host.strip() or "http://localhost:11434",
+            model=(translator_model or "").strip() or DEFAULT_TRANSLATOR_MODEL,
+            host=(ollama_host or "").strip() or DEFAULT_OLLAMA_HOST,
         )
         rows, translations = retranslate_table_rows(
             table_rows,
@@ -212,17 +221,9 @@ with gr.Blocks(title="Manga Translation") as demo:
     with gr.Row():
         with gr.Column(scale=1):
             image_input = gr.Image(type="filepath", label="Manga page")
-            detector_model = gr.Textbox(
-                value="manga_panel_detector_fp32.pt",
-                label="Detector model path",
-            )
             translator_model = gr.Textbox(
-                value="qwen2.5vl:7b",
+                value=DEFAULT_TRANSLATOR_MODEL,
                 label="Ollama vision model",
-            )
-            ollama_host = gr.Textbox(
-                value="http://localhost:11434",
-                label="Ollama host",
             )
             font_choice = gr.Dropdown(
                 choices=list(FONT_CHOICES),
@@ -281,9 +282,7 @@ with gr.Blocks(title="Manga Translation") as demo:
             image_input,
             confidence,
             postprocess,
-            detector_model,
             translator_model,
-            ollama_host,
             font_choice,
             custom_font,
         ],
@@ -302,7 +301,6 @@ with gr.Blocks(title="Manga Translation") as demo:
             bubble_table,
             translation_state,
             translator_model,
-            ollama_host,
         ],
         outputs=[
             inpainted_output,

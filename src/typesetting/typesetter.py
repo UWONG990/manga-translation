@@ -392,6 +392,17 @@ function fitStage() {{
 }}
 window.addEventListener("resize", fitStage);
 
+function deselectBubble() {{
+  if (!selected) return;
+  sync();
+  const textarea = selected.querySelector("textarea");
+  if (textarea && document.activeElement === textarea) {{
+    textarea.blur();
+  }}
+  selected.classList.remove("selected");
+  selected = null;
+}}
+
 function selectBubble(el) {{
   if (selected) selected.classList.remove("selected");
   selected = el;
@@ -406,6 +417,17 @@ function selectBubble(el) {{
   document.getElementById("transparentFill").checked = bubble.bubble_fill === "transparent";
   document.getElementById("transparentOutline").checked = bubble.bubble_outline === "transparent";
 }}
+
+viewport.addEventListener("pointerdown", (e) => {{
+  if (!e.target.closest(".bubble")) {{
+    deselectBubble();
+  }}
+}});
+document.addEventListener("keydown", (e) => {{
+  if (e.key === "Escape") {{
+    deselectBubble();
+  }}
+}});
 
 function startResize(e, el, bubble, dir) {{
   e.preventDefault();

@@ -9,24 +9,95 @@ The evaluation system includes:
 1. **Single-Page Evaluation** (`evaluate_page.py`) - Evaluate a single translated page
 2. **Batch Evaluation** (`batch_evaluate.py`) - Evaluate multiple pages from a book
 3. **Batch Processing Pipeline** (`batch_pipeline.py`) - Process and evaluate multiple pages end-to-end
+4. **Advanced Metrics** (`evaluate_advanced_metrics.py`) - Score UI translations with COMET-QE and M-Prometheus
 
 ## Metrics
 
-Currently uses **SacreBLEU** (BLEU metric from SacreBLEU package):
-- Robust, standardized metric for translation evaluation
-- Computes n-gram precision matches between hypothesis and reference
-- Range: 0 (no matches) to 100 (perfect match)
-- Note: BLEU is strict and requires exact word/n-gram matches
+The single-page and batch evaluators use **BLEURT** to score each candidate
+translation against its reference. BLEURT scores are learned similarity scores;
+they are not BLEU percentages and should not be interpreted as a percentage.
+
+Install the optional dependency and point `BLEURT_CHECKPOINT` to an extracted
+BLEURT checkpoint directory (the library cannot load the checkpoint ZIP
+directly):
+
+```powershell
+pip install -r requirements-bleurt.txt
+$env:BLEURT_CHECKPOINT = "D:\models\BLEURT-20"
+```
 
 ### Metric Output
 
 Each evaluation returns:
-- `scores`: List of per-sentence BLEU scores
-- `mean`: Average BLEU score
+- `metric`: `BLEURT`
+- `scores`: List of per-sentence BLEURT scores
+- `mean`: Average BLEURT score
 - `std`: Standard deviation of scores
 - `min/max`: Range of scores
-- `corpus_bleu`: Overall BLEU score for the batch
-- `corpus_precisions`: 1-gram, 2-gram, 3-gram, 4-gram precisions
+
+### COMET-QE and M-Prometheus Direct Assessment
+
+The advanced evaluator runs COMET-QE on Japanese source and English candidate
+text, and M-Prometheus direct assessment on the same pair plus the English
+reference when available. It matches UI folders named
+`<book_title>_<page_number>/translation.json` to pages in the annotation file.
+Candidate and reference entries are paired by their order, so pages with
+different counts should be interpreted cautiously.
+
+Use an isolated Python 3.10 environment on a drive with about 15–20 GB free
+for the environment and model caches. Install CUDA-enabled PyTorch first, then
+the optional evaluation dependencies. These commands use `E:` as an example;
+change `$EvalEnv` and `$env:HF_HOME` if another drive has more free space:
+
+```powershell
+$EvalEnv = "E:\manga-translation-eval-env"
+$env:HF_HOME = "E:\manga-translation-hf-cache"
+New-Item -ItemType Directory -Force $env:HF_HOME, "E:\manga-translation-pip-cache", "E:\manga-translation-temp" | Out-Null
+$env:PIP_CACHE_DIR = "E:\manga-translation-pip-cache"
+$env:TEMP = "E:\manga-translation-temp"
+$env:TMP = $env:TEMP
+py -3.10 -m venv $EvalEnv
+& "$EvalEnv\Scripts\python.exe" -m pip install --upgrade pip
+& "$EvalEnv\Scripts\python.exe" -m pip install torch --index-url https://download.pytorch.org/whl/cu128
+& "$EvalEnv\Scripts\python.exe" -m pip install -r requirements-advanced-eval.txt
+```
+
+The default COMET-QE model (`Unbabel/wmt20-comet-qe-da`) is public and lists
+Japanese among its supported languages. It is an older, noisy metric intended
+for comparing translations of the same source, not for interpreting scores as
+absolute quality. The newer `Unbabel/wmt22-cometkiwi-da` model is also
+available with `--qe-model`, but requires accepting its Hugging Face model
+conditions and authenticating locally with `hf auth login`. Do not put an
+access token in the script or command arguments.
+
+Run COMET-QE and the judge as separate commands so each writes its own result
+file and the large models are not loaded together:
+
+```powershell
+& "$EvalEnv\Scripts\python.exe" src\evaluation\evaluate_advanced_metrics.py `
+  --book "balloon_dream" `
+  --translation-dir "outputs\ui" `
+  --annotation "open-mantra-dataset\annotation.json" `
+  --output "outputs\ui\comet_qe_results.json" `
+  --skip-judge
+
+& "$EvalEnv\Scripts\python.exe" src\evaluation\evaluate_advanced_metrics.py `
+  --book "balloon_dream" `
+  --translation-dir "outputs\ui" `
+  --annotation "open-mantra-dataset\annotation.json" `
+  --output "outputs\ui\m_prometheus_results.json" `
+  --skip-comet-qe
+```
+
+M-Prometheus loads in 4-bit mode and requires CUDA, plus free system RAM during
+checkpoint loading. On the current machine its 3B checkpoint failed to load
+with about 3.3 GB of free system RAM; close memory-heavy applications before
+retrying. Use `--skip-comet-qe` or `--skip-judge` to run only one metric.
+COMET-QE scores are not percentages; M-Prometheus scores are rubric-based
+judgments, not objective measurements.
+The current evaluator uses direct assessment because each source has only one
+candidate translation. Pairwise comparison should wait until there is another
+translation of the same source.
 
 ## Usage
 
@@ -47,13 +118,12 @@ python src/evaluation/evaluate_page.py \
   "image": "000.jpg",
   "num_bubbles": 6,
   "num_references": 6,
+  "metric": "BLEURT",
   "scores": [0.0, 0.0],
   "mean": 0.0,
   "std": 0.0,
   "min": 0.0,
-  "max": 0.0,
-  "corpus_bleu": 0.0,
-  "corpus_precisions": [0.0, 0.0, 0.0, 0.0]
+  "max": 0.0
 }
 ```
 
@@ -72,7 +142,8 @@ python src/evaluation/batch_evaluate.py \
 
 **Features:**
 - Automatically discovers pages from annotation file
-- Matches translation files to page images
+- Matches flat `NNN_translation.json` files and UI folders named
+  `<book_title>_NNN/translation.json` to page images
 - Aggregates statistics across all pages
 - Saves detailed per-page results to JSON
 
@@ -83,11 +154,11 @@ python src/evaluation/batch_evaluate.py \
   "pages_evaluated": 10,
   "total_pages": 38,
   "stats": {
-    "mean_bleu": 15.234,
-    "std_bleu": 8.456,
-    "min_bleu": 0.0,
-    "max_bleu": 42.156,
-    "median_bleu": 12.5
+    "mean_bleurt": 0.234,
+    "std_bleurt": 0.085,
+    "min_bleurt": 0.0,
+    "max_bleurt": 0.421,
+    "median_bleurt": 0.125
   },
   "page_results": [
     {
@@ -192,9 +263,9 @@ The translation.json file from the pipeline contains:
 ## Improving Evaluation
 
 ### Current Limitations
-- BLEU metric is strict and requires exact matches
-- Low BLEU scores expected when translations are semantically correct but worded differently
-- Better for comparing multiple systems than absolute quality assessment
+- BLEURT scores depend on the checkpoint used; compare systems with the same checkpoint.
+- Scores are not percentages and should not be compared directly with BLEU.
+- COMET-QE and M-Prometheus require their model dependencies and model downloads; M-Prometheus direct assessment for Japanese-to-English manga is experimental.
 
 ### Recommended Next Steps
 
@@ -223,19 +294,24 @@ The translation.json file from the pipeline contains:
 - Run the pipeline first to generate translation.json
 - Check --translation-dir path matches where translations are saved
 
-### BLEU score is very low (0.0 or near 0)
-- This is expected if translations use different wording than references
-- BLEU is very strict; consider using additional metrics
-- Use batch_evaluate.py to see if it's consistent across pages
+### BLEURT checkpoint not found
+- Extract the checkpoint to a directory and set `BLEURT_CHECKPOINT` to that directory.
+- A `.zip` file cannot be passed directly to the evaluator.
+
+### BLEURT scores are unexpectedly low
+- Confirm translations are paired with the correct references.
+- Compare systems using the same checkpoint and sample.
 
 ## Files
 
-- `src/evaluation/bleurt_evaluator.py` - Evaluation metric wrapper
+- `src/evaluation/bleurt_evaluator.py` - BLEURT evaluation wrapper
 - `src/evaluation/evaluate_page.py` - Single-page evaluation CLI
 - `src/evaluation/batch_evaluate.py` - Multi-page evaluation and statistics
+- `src/evaluation/evaluate_advanced_metrics.py` - COMET-QE and M-Prometheus direct assessment
 - `src/pipeline/batch_pipeline.py` - End-to-end batch processing
 
 ## Requirements
 
-- sacrebleu>=2.0.0 (in requirements.txt)
+- `requirements-bleurt.txt` - Optional BLEURT dependency
+- `requirements-advanced-eval.txt` - Optional COMET-QE and M-Prometheus dependencies
 - Other dependencies from requirements.txt (ultralytics, PIL, manga-ocr, etc.)

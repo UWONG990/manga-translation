@@ -40,7 +40,9 @@ class TypesettingFontTest(unittest.TestCase):
 
             self.assertTrue(project_path.exists())
             self.assertTrue(editor_path.exists())
-            self.assertIn("pointermove", editor_path.read_text(encoding="utf-8"))
+            editor_html = editor_path.read_text(encoding="utf-8")
+            self.assertIn("pointermove", editor_html)
+            self.assertIn("deselectBubble", editor_html)
             self.assertGreater(project["bubbles"][0]["font_size"], 0)
     def test_resolve_font_rejects_missing_path(self):
         self.assertIsNone(resolve_font_path("C:/missing/custom.ttf"))
