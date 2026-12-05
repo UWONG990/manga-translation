@@ -274,6 +274,43 @@ class SceneContextTranslatorTest(unittest.TestCase):
         self.assertEqual(captured["payload"]["messages"][0]["images"][0], base64.b64encode(b"fake-image-bytes").decode("utf-8"))
         self.assertEqual(len(captured["payload"]["messages"][0]["images"]), 2)
 
+    def test_translate_uses_structured_json_format_and_extracts_translation(self):
+        captured = {}
+
+        def fake_chat(self, model, payload):
+            captured["payload"] = payload
+            return {"message": {"content": '{"translation": "Excuse me!"}'}}
+
+        translator = OllamaVisionTranslator(model="qwen2.5vl:7b")
+        translator._chat = fake_chat.__get__(translator, OllamaVisionTranslator)
+
+        summary = "A customer enters a shop."
+        result = translator.translate(
+            "すみませ！",
+            context=f"Bubble metadata.\nScene summary: {summary}",
+            scene_summary=summary,
+        )
+
+        self.assertEqual(result, "Excuse me!")
+        self.assertEqual(captured["payload"]["format"]["required"], ["translation"])
+        self.assertEqual(captured["payload"]["messages"][0]["content"].count(summary), 1)
+
+    def test_translate_strips_verbose_fallback_meta_commentary(self):
+        def fake_chat(self, model, payload):
+            return {
+                "message": {
+                    "content": (
+                        'I\'m sorry, but you\'ve provided "すみませ！". '
+                        'Final translation: "Pardon me!"'
+                    )
+                }
+            }
+
+        translator = OllamaVisionTranslator(model="qwen2.5vl:7b")
+        translator._chat = fake_chat.__get__(translator, OllamaVisionTranslator)
+
+        self.assertEqual(translator.translate("すみませ！"), "Pardon me!")
+
 
 if __name__ == "__main__":
     unittest.main()

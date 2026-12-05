@@ -1,11 +1,26 @@
 from __future__ import annotations
 
 import base64
+import json
+import re
 import unicodedata
 from pathlib import Path
 from typing import Any, List
 
 import requests
+
+TRANSLATION_RESPONSE_FORMAT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "translation": {"type": "string"},
+    },
+    "required": ["translation"],
+}
+
+_FINAL_TRANSLATION_RE = re.compile(
+    r"(?:final\s+translation|translation)\s*:\s*[\"“]?(.+?)[\"”]?\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def _is_punctuation_only(text: str) -> bool:
@@ -14,6 +29,27 @@ def _is_punctuation_only(text: str) -> bool:
         unicodedata.category(character).startswith("P")
         for character in characters
     )
+
+
+def _extract_translation(data: dict[str, Any]) -> str:
+    try:
+        content = data["message"]["content"].strip()
+    except (KeyError, TypeError, ValueError):
+        return str(data).strip()
+
+    if content.startswith("{") and content.endswith("}"):
+        try:
+            parsed = json.loads(content)
+            if isinstance(parsed, dict) and isinstance(parsed.get("translation"), str):
+                return parsed["translation"].strip()
+        except json.JSONDecodeError:
+            pass
+
+    match = _FINAL_TRANSLATION_RE.search(content)
+    if match:
+        return match.group(1).strip()
+
+    return content
 
 
 class OllamaVisionTranslator:
@@ -76,13 +112,17 @@ Only describe the scene; do not translate the dialogue yet.
         if _is_punctuation_only(text):
             return text
 
+        clean_context = (context or "").strip()
+        if scene_summary and clean_context:
+            clean_context = clean_context.replace(f"Scene summary: {scene_summary}", "").strip()
+
         prompt = f"""
 You are a professional manga translator translating Japanese dialogue into {self.target_language}.
 
-Evaluate the dialogue using these aspects:
+Consider these aspects internally before writing the translation:
 
 1. Literal meaning:
-   Preserve the meaning of the Japanese source text.
+   Preserve the meaning of the Japanese "Source text" below. Translate ONLY "Source text" (resolving minor OCR typos if needed); do not copy unrelated lines from the scene summary.
 
 2. Visual context:
    Use the full page and bubble image to identify the scene, speaker, actions,
@@ -102,17 +142,17 @@ Evaluate the dialogue using these aspects:
 6. Accuracy constraint:
    Do not invent information that is unsupported by the source text or images.
 
-Return only the final English translation.
-Do not return your analysis, explanations, labels, alternatives, or quotation marks.
+Return a JSON object with a single key "translation" containing ONLY the final {self.target_language} translation.
+Do not include analysis, explanations, apologies, labels, alternatives, or quotation marks.
 
-Source text:
-{text}
-
-Scene summary:
+Scene summary (background reference only):
 {scene_summary or 'No page scene summary available.'}
 
 Context:
-{context or 'No extra context provided.'}
+{clean_context or 'No extra context provided.'}
+
+Source text:
+{text}
 """.strip()
 
         image_b64s: list[str] = []
@@ -128,6 +168,7 @@ Context:
                     "content": prompt,
                     "images": image_b64s,
                 }],
+                "format": TRANSLATION_RESPONSE_FORMAT,
                 "stream": False,
             }
             try:
@@ -140,6 +181,7 @@ Context:
                         "role": "user",
                         "content": prompt,
                     }],
+                    "format": TRANSLATION_RESPONSE_FORMAT,
                     "stream": False,
                 }
                 data = self._chat("qwen2.5:7b", fallback_payload)
@@ -149,14 +191,12 @@ Context:
                     "role": "user",
                     "content": prompt,
                 }],
+                "format": TRANSLATION_RESPONSE_FORMAT,
                 "stream": False,
             }
             data = self._chat(self.model, payload)
 
-        try:
-            return data["message"]["content"].strip()
-        except (KeyError, TypeError, ValueError):
-            return str(data).strip()
+        return _extract_translation(data)
 
     def translate_text_only(self, text: str) -> str:
         if _is_punctuation_only(text):
@@ -166,21 +206,19 @@ Context:
 Translate the Japanese text below into {self.target_language}.
 Use only the supplied text. Do not use or infer visual, character, or story context.
 Preserve ambiguity when the Japanese does not specify information.
-Return only the translation, without explanations or quotation marks.
+Return a JSON object with a single key "translation" containing only the translation, without explanations.
 
 Japanese text:
 {text}
 """.strip()
         payload = {
             "messages": [{"role": "user", "content": prompt}],
+            "format": TRANSLATION_RESPONSE_FORMAT,
             "stream": False,
         }
         data = self._chat(self.model, payload)
 
-        try:
-            return data["message"]["content"].strip()
-        except (KeyError, TypeError, ValueError):
-            return str(data).strip()
+        return _extract_translation(data)
 
     def translate_batch(
         self,

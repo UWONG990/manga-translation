@@ -198,10 +198,6 @@ def run_prototype(
     scene_summary = translator.summarize_scene(image_path, [item["text"] for item in context_data])
     for item in context_data:
         item["scene_summary"] = scene_summary
-        item["context_summary"] = (
-            item.get("context_summary", "")
-            + f"\nScene summary: {scene_summary}"
-        )
 
     translated = translator.translate_batch(
         context_data,
