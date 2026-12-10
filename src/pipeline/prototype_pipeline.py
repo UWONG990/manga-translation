@@ -80,49 +80,197 @@ def create_run_output_dir(output_root: str | Path, image_path: str | Path) -> Pa
     return output_dir
 
 
-def _smart_sort_text_boxes(text_boxes: list[dict], image_width: int = 800, image_height: int = 1000):
+def _box_center(box: dict) -> tuple[float, float]:
+    x1, y1, x2, y2 = box["bbox"]
+    return (x1 + x2) / 2.0, (y1 + y2) / 2.0
+
+
+def _intersection_area(a: list[float], b: list[float]) -> float:
+    ix1 = max(a[0], b[0])
+    iy1 = max(a[1], b[1])
+    ix2 = min(a[2], b[2])
+    iy2 = min(a[3], b[3])
+    if ix2 <= ix1 or iy2 <= iy1:
+        return 0.0
+    return (ix2 - ix1) * (iy2 - iy1)
+
+
+def _box_distance_sq(a: list[float], b: list[float]) -> float:
+    dx = max(0.0, a[0] - b[2], b[0] - a[2])
+    dy = max(0.0, a[1] - b[3], b[1] - a[3])
+    return dx * dx + dy * dy
+
+
+def _sort_panels_manga_order(panel_boxes: list[dict]) -> list[dict]:
+    """Order manga panels using recursive XY-cut (top-to-bottom, right-to-left)."""
+    if len(panel_boxes) <= 1:
+        return list(panel_boxes)
+
+    # 1. Try horizontal cuts (top-to-bottom panel rows).
+    by_top = sorted(panel_boxes, key=lambda b: (b["bbox"][1], -b["bbox"][2]))
+    rows: list[list[dict]] = []
+    current_row = [by_top[0]]
+    row_top = by_top[0]["bbox"][1]
+    row_bottom = by_top[0]["bbox"][3]
+    for box in by_top[1:]:
+        y1, y2 = box["bbox"][1], box["bbox"][3]
+        box_h = max(1.0, y2 - y1)
+        row_h = max(1.0, row_bottom - row_top)
+        overlap = row_bottom - y1
+        # Allow slanted/touching horizontal gutters (<= 25% of smaller height) without merging rows.
+        if overlap > 0.25 * min(box_h, row_h):
+            current_row.append(box)
+            row_bottom = max(row_bottom, y2)
+        else:
+            rows.append(current_row)
+            current_row = [box]
+            row_top = y1
+            row_bottom = y2
+    rows.append(current_row)
+
+    if len(rows) > 1:
+        ordered: list[dict] = []
+        for row in rows:
+            ordered.extend(_sort_panels_manga_order(row))
+        return ordered
+
+    # 2. Try vertical cuts (right-to-left panel columns).
+    by_right = sorted(panel_boxes, key=lambda b: (-b["bbox"][2], b["bbox"][1]))
+    cols: list[list[dict]] = []
+    current_col = [by_right[0]]
+    col_left = by_right[0]["bbox"][0]
+    col_right = by_right[0]["bbox"][2]
+    for box in by_right[1:]:
+        x1, x2 = box["bbox"][0], box["bbox"][2]
+        box_w = max(1.0, x2 - x1)
+        col_w = max(1.0, col_right - col_left)
+        overlap = x2 - col_left
+        # Allow slanted vertical gutters (<= 30% of smaller width) without merging columns.
+        if overlap > 0.30 * min(box_w, col_w):
+            current_col.append(box)
+            col_left = min(col_left, x1)
+        else:
+            cols.append(current_col)
+            current_col = [box]
+            col_left = x1
+            col_right = x2
+    cols.append(current_col)
+
+    if len(cols) > 1:
+        ordered = []
+        for col in cols:
+            ordered.extend(_sort_panels_manga_order(col))
+        return ordered
+
+    # Base case: inseparable overlapping panels.
+    return sorted(panel_boxes, key=lambda b: (-_box_center(b)[0], _box_center(b)[1]))
+
+
+def _sort_bubbles_in_panel(text_boxes: list[dict]) -> list[dict]:
+    """Sort bubbles inside one manga panel: right-to-left columns, then top-to-bottom."""
+    if len(text_boxes) <= 1:
+        return list(text_boxes)
+
+    # Group bubbles with overlapping X intervals into vertical columns (right-to-left).
+    by_right = sorted(text_boxes, key=lambda b: (-b["bbox"][2], _box_center(b)[1]))
+    cols: list[list[dict]] = []
+    current_col = [by_right[0]]
+    col_left = by_right[0]["bbox"][0]
+
+    for box in by_right[1:]:
+        x1, x2 = box["bbox"][0], box["bbox"][2]
+        if x2 >= col_left:
+            current_col.append(box)
+            col_left = min(col_left, x1)
+        else:
+            cols.append(current_col)
+            current_col = [box]
+            col_left = x1
+    cols.append(current_col)
+
+    ordered: list[dict] = []
+    for col in cols:
+        ordered.extend(
+            sorted(col, key=lambda b: (_box_center(b)[1], -_box_center(b)[0]))
+        )
+    return ordered
+
+
+def _sort_bubbles_within_region(text_boxes: list[dict]) -> list[dict]:
+    """Page-level fallback when no panel boxes are provided: Y-overlap bands, right-to-left."""
+    if len(text_boxes) <= 1:
+        return list(text_boxes)
+
+    by_top = sorted(text_boxes, key=lambda b: (b["bbox"][1], -_box_center(b)[0]))
+    bands: list[list[dict]] = []
+    current_band = [by_top[0]]
+    band_bottom = by_top[0]["bbox"][3]
+
+    for box in by_top[1:]:
+        y1, y2 = box["bbox"][1], box["bbox"][3]
+        if y1 <= band_bottom:
+            current_band.append(box)
+            band_bottom = max(band_bottom, y2)
+        else:
+            bands.append(current_band)
+            current_band = [box]
+            band_bottom = y2
+    bands.append(current_band)
+
+    ordered: list[dict] = []
+    for band in bands:
+        ordered.extend(
+            sorted(band, key=lambda b: (-_box_center(b)[0], _box_center(b)[1]))
+        )
+    return ordered
+
+
+def _smart_sort_text_boxes(
+    text_boxes: list[dict],
+    image_width: int = 800,
+    image_height: int = 1000,
+    panel_boxes: list[dict] | None = None,
+):
     """
     Sort text boxes using manga reading conventions:
-    1. Group into vertical regions (top/middle/bottom) by y-coordinate
-    2. Within each region, sort right-to-left by x-coordinate (typical manga reading order)
-    3. Within same x-column, sort top-to-bottom by y-coordinate
+    1. If panel boxes are available, order panels via recursive XY-cut (top-to-bottom, right-to-left)
+       and assign each text box to its best-matching panel (max overlap, falling back to nearest panel).
+    2. Within each panel, group horizontally overlapping bubbles into vertical columns sorted
+       right-to-left, and top-to-bottom within each column.
+    3. If no panel boxes are given, fall back to page-level Y-overlap bands sorted right-to-left.
     """
     if not text_boxes:
         return []
-    
-    def get_bbox_center_y(box):
-        return box["bbox"][1] + (box["bbox"][3] - box["bbox"][1]) / 2
-    
-    def get_bbox_center_x(box):
-        return box["bbox"][0] + (box["bbox"][2] - box["bbox"][0]) / 2
-    
-    # Group into rough vertical bands (regions with similar y-coordinates)
-    sorted_by_y = sorted(text_boxes, key=get_bbox_center_y)
-    
-    regions = []
-    current_region = [sorted_by_y[0]]
-    current_y_center = get_bbox_center_y(sorted_by_y[0])
-    
-    for box in sorted_by_y[1:]:
-        box_y = get_bbox_center_y(box)
-        # Group boxes within ~150px vertically (tolerance for multi-line text)
-        if abs(box_y - current_y_center) < 150:
-            current_region.append(box)
+
+    if not panel_boxes:
+        return _sort_bubbles_within_region(text_boxes)
+
+    ordered_panels = _sort_panels_manga_order(panel_boxes)
+    buckets: list[list[dict]] = [[] for _ in ordered_panels]
+
+    for box in text_boxes:
+        bbox = box["bbox"]
+        overlaps = [_intersection_area(bbox, p["bbox"]) for p in ordered_panels]
+        max_overlap = max(overlaps)
+        if max_overlap > 0.0:
+            panel_idx = overlaps.index(max_overlap)
         else:
-            if current_region:
-                regions.append(current_region)
-            current_region = [box]
-            current_y_center = box_y
-    if current_region:
-        regions.append(current_region)
-    
-    # Within each region, apply manga reading order: right-to-left, then top-to-bottom
-    ordered = []
-    for region in regions:
-        # Sort by x descending (right-to-left), then by y ascending (top-to-bottom)
-        region_sorted = sorted(region, key=lambda b: (-get_bbox_center_x(b), get_bbox_center_y(b)))
-        ordered.extend(region_sorted)
-    
+            # Prefer panels in the same horizontal band (Y-overlap) before pure nearest distance,
+            # so an unframed bubble doesn't get pulled up into the panel row above it.
+            y_overlap_indices = [
+                i for i, p in enumerate(ordered_panels)
+                if min(bbox[3], p["bbox"][3]) > max(bbox[1], p["bbox"][1])
+            ]
+            candidates = y_overlap_indices or list(range(len(ordered_panels)))
+            panel_idx = min(
+                candidates,
+                key=lambda i: _box_distance_sq(bbox, ordered_panels[i]["bbox"]),
+            )
+        buckets[panel_idx].append(box)
+
+    ordered: list[dict] = []
+    for bucket in buckets:
+        ordered.extend(_sort_bubbles_in_panel(bucket))
     return ordered
 
 
@@ -141,14 +289,20 @@ def run_prototype(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     detector = MangaDetector(model_path)
-    detected = detector.detect(image_path, conf=conf)
+    detect_conf = min(conf, 0.25)
+    detected = detector.detect(image_path, conf=detect_conf)
     
-    # Get image dimensions for smarter sorting
+    # Keep panels even when the user raises the text confidence threshold.
     page_image = Image.open(image_path).convert("RGB")
+    panel_boxes = [box for box in detected if box["label"] == "panel"]
     text_boxes = _smart_sort_text_boxes(
-        [box for box in detected if box["label"] == "text"],
+        [
+            box for box in detected
+            if box["label"] == "text" and box.get("confidence", 1.0) >= conf
+        ],
         image_width=page_image.width,
-        image_height=page_image.height
+        image_height=page_image.height,
+        panel_boxes=panel_boxes,
     )
 
     if not text_boxes:

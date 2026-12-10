@@ -63,9 +63,44 @@ class OllamaVisionTranslator:
             return base64.b64encode(f.read()).decode("utf-8")
 
     def _chat(self, model: str, payload: dict[str, Any]) -> dict[str, Any]:
-        response = requests.post(f"{self.host}/api/chat", json={"model": model, **payload, "options": {"temperature": 0.0}}, timeout=180)
-        response.raise_for_status()
-        return response.json()
+        base_options: dict[str, Any] = {
+            "temperature": 0.0,
+            "num_predict": 256,
+            "repeat_penalty": 1.1,
+        }
+        payload_options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
+        retry_temperatures = (0.0, 0.2, 0.4)
+
+        for attempt, fallback_temp in enumerate(retry_temperatures):
+            options = {**base_options, **payload_options}
+            if attempt > 0:
+                options["temperature"] = fallback_temp
+            request_body = {
+                "model": model,
+                **payload,
+                "options": options,
+            }
+            try:
+                response = requests.post(
+                    f"{self.host}/api/chat",
+                    json=request_body,
+                    timeout=180,
+                )
+                response.raise_for_status()
+                return response.json()
+            except (requests.Timeout, requests.ConnectionError):
+                if attempt + 1 < len(retry_temperatures):
+                    next_temp = retry_temperatures[attempt + 1]
+                    print(
+                        f"  [WARN] Ollama request failed/timed out "
+                        f"(attempt {attempt + 1}/{len(retry_temperatures)}); "
+                        f"retrying with temperature={next_temp}...",
+                        flush=True,
+                    )
+                    continue
+                raise
+
+        raise RuntimeError("Ollama chat retries exhausted unexpectedly.")
 
     def summarize_scene(self, page_image: str | Path, page_texts: list[str] | None = None) -> str:
         if not page_image:
